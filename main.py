@@ -1,9 +1,10 @@
 """
 main.py
 오늘의 지출 (Today's Expenses)
-- 상단 Deploy 버튼(.stAppDeployButton, data-testid="stAppDeployButton") 완전 제거
-- 사이드바 메뉴: 빨간색 원형 라디오 체크 없는 큼직한 둥근 사각형 카드 버튼 메뉴
-- 접기 전(<<)과 접은 후(>>) 버튼 크기/위치 완벽 일치 (좌상단 14px 위치, 40px 규격)
+- 기준 월 / 분석 대상 월 선택: 일(Day) 표시 없이 [연도]와 [월]만 직관적으로 선택하도록 변경
+- 사이드바 메뉴: 큼직한 둥근 사각형 카드 버튼 메뉴 (마우스 호버 & 클릭 고정)
+- 사이드바 접기(<<) 및 펴기(>>) 버튼 일치화 (좌상단 14px 고정)
+- 상단 Deploy 버튼 완전 제거
 - 테마 컬러 드롭다운 셀렉트박스
 - 대시보드 남은 예산 코드 노출 버그 해결
 - 하얀 박스 안에 카드 제목과 차트/테이블 완벽 포함
@@ -612,15 +613,31 @@ def render_dashboard_page():
         page_subtitle="오늘의 지출 현황과 예산을 확인하고 슬기로운 소비 습관을 만들어가요.",
     )
 
-    # 1. 기준 월 선택 (날짜형 달력)
-    col_date, _ = st.columns([2.5, 3.5])
-    with col_date:
-        selected_date = st.date_input(
-            "📅 조회 기준 월 선택 (달력에서 원하는 달의 날짜를 콕 찍어주세요)",
-            value=date.today(),
-            key="dashboard_date_picker",
+    # 1. 기준 월 선택: 일(Day) 없이 [연도]와 [월]만 직관적으로 선택
+    current_year = date.today().year
+    current_month = date.today().month
+
+    col_y, col_m, _ = st.columns([1.3, 1.3, 3.4])
+    with col_y:
+        year_options = [current_year - 1, current_year, current_year + 1]
+        selected_year = st.selectbox(
+            "📅 조회 연도",
+            options=year_options,
+            index=year_options.index(current_year),
+            format_func=lambda y: f"{y}년",
+            key="dashboard_year_select",
         )
-    target_ym = selected_date.strftime("%Y-%m")
+    with col_m:
+        month_options = list(range(1, 13))
+        selected_month = st.selectbox(
+            "월",
+            options=month_options,
+            index=current_month - 1,
+            format_func=lambda m: f"{m:02d}월",
+            key="dashboard_month_select",
+        )
+
+    target_ym = f"{selected_year}-{selected_month:02d}"
 
     summary = get_monthly_summary(target_ym)
 
@@ -963,15 +980,31 @@ def render_analysis_page():
         page_subtitle="카테고리별 소비 비중과 월별 지출 추이를 한눈에 살펴보고 계획적인 소비를 완성해요.",
     )
 
-    # 1. 월 선택 (날짜형 달력)
-    col_date, _ = st.columns([2.5, 3.5])
-    with col_date:
-        selected_date = st.date_input(
-            "📅 분석 대상 월 선택 (달력에서 원하는 달의 날짜를 콕 찍어주세요)",
-            value=date.today(),
-            key="analysis_date_picker",
+    # 1. 분석 대상 월 선택: 일(Day) 없이 [연도]와 [월]만 직관적으로 선택
+    current_year = date.today().year
+    current_month = date.today().month
+
+    col_y, col_m, _ = st.columns([1.3, 1.3, 3.4])
+    with col_y:
+        year_options = [current_year - 1, current_year, current_year + 1]
+        selected_year = st.selectbox(
+            "📅 분석 대상 연도",
+            options=year_options,
+            index=year_options.index(current_year),
+            format_func=lambda y: f"{y}년",
+            key="analysis_year_select",
         )
-    target_ym = selected_date.strftime("%Y-%m")
+    with col_m:
+        month_options = list(range(1, 13))
+        selected_month = st.selectbox(
+            "월",
+            options=month_options,
+            index=current_month - 1,
+            format_func=lambda m: f"{m:02d}월",
+            key="analysis_month_select",
+        )
+
+    target_ym = f"{selected_year}-{selected_month:02d}"
 
     cat_stats = get_category_stats(target_ym)
 
@@ -1062,7 +1095,7 @@ def main():
             f"""
             <div style="text-align: center; font-size: 0.9rem; color: #718096; line-height: 1.6;">
                 현재 테마: <strong>{current_theme_name}</strong> {theme['icon']}<br>
-                오늘의 지출 v3.0
+                오늘의 지출 v3.1
             </div>
             """,
             unsafe_allow_html=True,
