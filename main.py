@@ -12,9 +12,11 @@ main.py
 """
 
 from datetime import date, datetime
+import json
 import altair as alt
 import pandas as pd
 import streamlit as st
+from streamlit_local_storage import LocalStorage
 
 from service.expense_service import (
     DEFAULT_CATEGORIES,
@@ -32,10 +34,10 @@ from service.stats_service import (
     get_recent_expenses,
     update_month_budget,
 )
-from storage.database import init_db
+from storage.database import LS_DATA_KEY, init_db
 
 # -------------------------------------------------------------
-# 1. 페이지 기본 설정 및 DB 초기화
+# 1. 페이지 기본 설정 및 DB / 브라우저 localStorage 초기화
 # -------------------------------------------------------------
 st.set_page_config(
     page_title="오늘의 지출 ✨",
@@ -45,6 +47,45 @@ st.set_page_config(
 )
 
 init_db()
+
+
+def init_local_storage() -> None:
+    """브라우저 localStorage와 세션 저장소를 초기화/동기화합니다."""
+    if not st.runtime.exists():
+        # 테스트(AppTest) 등 브라우저 런타임이 없는 환경에서는 세션 인메모리 저장소만 사용
+        if "_local_storage_data" not in st.session_state:
+            st.session_state["_local_storage_data"] = {
+                "expenses": [],
+                "budgets": {},
+                "next_id": 1,
+            }
+        return
+
+    local_storage = LocalStorage(key="today_expenses_ls")
+    st.session_state["_local_storage_client"] = local_storage
+
+    if "_local_storage_data" not in st.session_state:
+        raw = local_storage.getItem(LS_DATA_KEY)
+        data = None
+        if isinstance(raw, str) and raw.strip():
+            try:
+                data = json.loads(raw)
+            except json.JSONDecodeError:
+                data = None
+        elif isinstance(raw, dict):
+            data = raw
+
+        if not isinstance(data, dict):
+            data = {"expenses": [], "budgets": {}, "next_id": 1}
+        else:
+            data.setdefault("expenses", [])
+            data.setdefault("budgets", {})
+            data.setdefault("next_id", 1)
+
+        st.session_state["_local_storage_data"] = data
+
+
+init_local_storage()
 
 # -------------------------------------------------------------
 # 2. 테마 정의 및 세션 상태 초기화
@@ -129,7 +170,7 @@ st.markdown(
         --theme-accent: {theme['accent']};
     }}
 
-    /* 1) 상단 투명 헤더 & Deploy 버튼 및 우측 불필요 요소 완전 제거 */
+    /* 1) 상단 투명 헤더 & Deploy 버튼, Streamlit 마크/계정 배지 등 불필요 요소 제거 */
     header[data-testid="stHeader"] {{
         background: transparent !important;
         border: none !important;
@@ -140,6 +181,17 @@ st.markdown(
     [data-testid="stDeployButton"],
     div[data-testid="stToolbarActions"],
     div[data-testid="stStatusWidget"],
+    div[data-testid="stDecoration"],
+    [data-testid="stMainMenu"],
+    [data-testid="manage-app-button"],
+    [data-testid="stFooter"],
+    [class*="viewerBadge"],
+    [class*="_profileContainer"],
+    [class*="_profilePreview"],
+    [class*="profilePreview"],
+    a[href*="streamlit.io/cloud"],
+    a[href*="share.streamlit.io"],
+    #GithubIcon,
     #MainMenu,
     footer {{
         display: none !important;
@@ -604,6 +656,60 @@ def render_fixed_line_chart(df: pd.DataFrame, x_col: str, y_col: str, color_hex:
     st.altair_chart(chart, use_container_width=True)
 
 
+def get_year_options(current_year: int) -> list[int]:
+    """조회 및 분석에 사용할 충분한 연도 목록을 반환합니다."""
+    start_year = min(2000, current_year - 20)
+    end_year = current_year + 15
+    return list(range(start_year, end_year + 1))
+
+
+def render_year_month_selector(year_label: str, key_prefix: str) -> str:
+    """일(Day) 없이 [연도]와 [월]만 직관적으로 선택하고 YYYY-MM 문자열을 반환합니다."""
+    current_year = date.today().year
+    current_month = date.today().month
+    year_options = get_year_options(current_year)
+
+    col_y, col_m, _ = st.columns([1.3, 1.3, 3.4])
+    with col_y:
+        selected_year = st.selectbox(
+            year_label,
+            options=year_options,
+            index=year_options.index(current_year),
+            format_func=lambda y: f"{y}년",
+            key=f"{key_prefix}_year_select",
+        )
+    with col_m:
+        month_options = list(range(1, 13))
+        selected_month = st.selectbox(
+            "월",
+            options=month_options,
+            index=current_month - 1,
+            format_func=lambda m: f"{m:02d}월",
+            key=f"{key_prefix}_month_select",
+        )
+
+    return f"{selected_year}-{selected_month:02d}"
+
+
+def _sync_filter_dates(changed: str) -> None:
+    """시작 날짜가 종료 날짜보다 뒤로 설정되지 않도록 보정합니다."""
+    start_val = st.session_state.get("filter_start_date")
+    end_val = st.session_state.get("filter_end_date")
+    if start_val is None or end_val is None:
+        return
+    if start_val > end_val:
+        if changed == "start":
+            st.session_state["filter_start_date"] = end_val
+            st.session_state["filter_date_warning"] = (
+                "시작 날짜는 종료 날짜보다 뒤로 설정할 수 없어 종료 날짜로 조정되었습니다."
+            )
+        else:
+            st.session_state["filter_end_date"] = start_val
+            st.session_state["filter_date_warning"] = (
+                "종료 날짜는 시작 날짜보다 앞으로 설정할 수 없어 시작 날짜로 조정되었습니다."
+            )
+
+
 # -------------------------------------------------------------
 # 화면 1: 대시보드
 # -------------------------------------------------------------
@@ -614,30 +720,7 @@ def render_dashboard_page():
     )
 
     # 1. 기준 월 선택: 일(Day) 없이 [연도]와 [월]만 직관적으로 선택
-    current_year = date.today().year
-    current_month = date.today().month
-
-    col_y, col_m, _ = st.columns([1.3, 1.3, 3.4])
-    with col_y:
-        year_options = [current_year - 1, current_year, current_year + 1]
-        selected_year = st.selectbox(
-            "📅 조회 연도",
-            options=year_options,
-            index=year_options.index(current_year),
-            format_func=lambda y: f"{y}년",
-            key="dashboard_year_select",
-        )
-    with col_m:
-        month_options = list(range(1, 13))
-        selected_month = st.selectbox(
-            "월",
-            options=month_options,
-            index=current_month - 1,
-            format_func=lambda m: f"{m:02d}월",
-            key="dashboard_month_select",
-        )
-
-    target_ym = f"{selected_year}-{selected_month:02d}"
+    target_ym = render_year_month_selector("📅 조회 연도", "dashboard")
 
     summary = get_monthly_summary(target_ym)
 
@@ -779,18 +862,36 @@ def render_expense_management_page():
         with st.container(border=True):
             st.markdown('<div class="card-title-cute">🔍 날짜 및 카테고리 필터</div>', unsafe_allow_html=True)
 
+            today = date.today()
+            if "filter_start_date" not in st.session_state:
+                st.session_state["filter_start_date"] = date(today.year, today.month, 1)
+            if "filter_end_date" not in st.session_state:
+                st.session_state["filter_end_date"] = today
+
+            curr_start = st.session_state.get("filter_start_date")
+            curr_end = st.session_state.get("filter_end_date")
+            if curr_start is not None and curr_end is not None and curr_start > curr_end:
+                st.session_state["filter_start_date"] = curr_end
+                curr_start = curr_end
+
             col_f1, col_f2, col_f3 = st.columns([1.5, 1.5, 1.5])
             with col_f1:
                 start_date_val = st.date_input(
                     "시작 날짜",
-                    value=date(date.today().year, date.today().month, 1),
+                    min_value=date(1900, 1, 1),
+                    max_value=curr_end if curr_end is not None else date(2100, 12, 31),
                     key="filter_start_date",
+                    on_change=_sync_filter_dates,
+                    args=("start",),
                 )
             with col_f2:
                 end_date_val = st.date_input(
                     "종료 날짜",
-                    value=date.today(),
+                    min_value=curr_start if curr_start is not None else date(1900, 1, 1),
+                    max_value=date(2100, 12, 31),
                     key="filter_end_date",
+                    on_change=_sync_filter_dates,
+                    args=("end",),
                 )
             with col_f3:
                 category_filter = st.selectbox(
@@ -799,6 +900,10 @@ def render_expense_management_page():
                     index=0,
                     key="filter_category",
                 )
+
+            date_warning = st.session_state.pop("filter_date_warning", None)
+            if date_warning:
+                st.warning(date_warning)
 
             start_str = start_date_val.strftime("%Y-%m-%d") if start_date_val else None
             end_str = end_date_val.strftime("%Y-%m-%d") if end_date_val else None
@@ -981,30 +1086,7 @@ def render_analysis_page():
     )
 
     # 1. 분석 대상 월 선택: 일(Day) 없이 [연도]와 [월]만 직관적으로 선택
-    current_year = date.today().year
-    current_month = date.today().month
-
-    col_y, col_m, _ = st.columns([1.3, 1.3, 3.4])
-    with col_y:
-        year_options = [current_year - 1, current_year, current_year + 1]
-        selected_year = st.selectbox(
-            "📅 분석 대상 연도",
-            options=year_options,
-            index=year_options.index(current_year),
-            format_func=lambda y: f"{y}년",
-            key="analysis_year_select",
-        )
-    with col_m:
-        month_options = list(range(1, 13))
-        selected_month = st.selectbox(
-            "월",
-            options=month_options,
-            index=current_month - 1,
-            format_func=lambda m: f"{m:02d}월",
-            key="analysis_month_select",
-        )
-
-    target_ym = f"{selected_year}-{selected_month:02d}"
+    target_ym = render_year_month_selector("📅 분석 대상 연도", "analysis")
 
     cat_stats = get_category_stats(target_ym)
 
